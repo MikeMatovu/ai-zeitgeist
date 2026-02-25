@@ -1,11 +1,53 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { GeminiResponse } from "@/types";
+import { fetchAIRedditPosts, RedditPost } from "./reddit";
+import {
+  fetchSubstackPosts,
+  fetchYouTubePosts,
+  fetchHackerNewsPosts,
+  fetchXPosts,
+  FeedItem,
+} from "./feeds";
+
+// ── Context formatters ────────────────────────────────────────────────────────
+
+function fmtReddit(posts: RedditPost[]): string {
+  if (!posts.length) return "(none retrieved)";
+  return posts
+    .map(
+      (p, i) =>
+        `[${i + 1}] r/${p.subreddit} | ↑${p.score} | ${p.hoursAgo}h ago\nTitle: ${p.title}\nURL: ${p.url}${p.body ? `\nContext: ${p.body}` : ""}`
+    )
+    .join("\n\n");
+}
+
+function fmtFeedItems(items: FeedItem[]): string {
+  if (!items.length) return "(none retrieved)";
+  return items
+    .map(
+      (item, i) =>
+        `[${i + 1}] ${item.source} | ${item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() : ""}\nTitle: ${item.title}\nURL: ${item.url}${item.description ? `\nContext: ${item.description}` : ""}`
+    )
+    .join("\n\n");
+}
+
+// ── Main export ───────────────────────────────────────────────────────────────
 
 export async function fetchFreshVibeData(): Promise<GeminiResponse> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY environment variable is not set");
   }
+
+  // Fetch all sources in parallel — no Gemini calls yet, just free API reads
+  const [redditPosts, substackItems, youtubeItems, hnItems, xItems] =
+    await Promise.all([
+      fetchAIRedditPosts(),
+      fetchSubstackPosts(),
+      fetchYouTubePosts(),
+      fetchHackerNewsPosts(),
+      fetchXPosts(),
+    ]);
 
   const genAI = new GoogleGenerativeAI(apiKey);
   const model = genAI.getGenerativeModel({
@@ -17,53 +59,83 @@ export async function fetchFreshVibeData(): Promise<GeminiResponse> {
 
   const prompt = `Today is ${todayStr}.
 
-You are an AI news intelligence analyst. Using your Google Search tool, find the 10 most significant AI-related stories from the LAST 24 HOURS ONLY.
+You are an AI news intelligence analyst. Curate exactly 10 AI news items from the pre-fetched data below PLUS your Google Search results. The goal is DIVERSE SOURCES — Reddit, Substack, YouTube, Hacker News, X, and traditional news.
 
-Search ACROSS DIVERSE SOURCES — you must include a mix of:
-- Reddit communities (r/MachineLearning, r/artificial, r/LocalLLaMA, r/OpenAI) — search for hot posts from today
-- X/Twitter — posts from AI researchers, engineers, founders (search "AI" site:twitter.com OR site:x.com today)
-- Substack newsletters (Import AI, The Batch, AI Breakfast, Interconnects)
-- Tech media: TechCrunch, The Verge, Ars Technica, VentureBeat, Wired
-- Research blogs: Google DeepMind, Anthropic, OpenAI, HuggingFace
+══════════════════════════════════════════
+SECTION A — REDDIT (r/MachineLearning, r/artificial, r/LocalLLaMA, r/OpenAI)
+══════════════════════════════════════════
+IMPORTANT: Include at least 2 items from Reddit. Use source_name "Reddit" and the exact URL.
 
-For the source_name field, use the PLATFORM name specifically:
-- For Reddit posts → "Reddit"
-- For X/Twitter posts → "X"
-- For Substack newsletters → "Substack"
-- For YouTube videos → "YouTube"
-- For news outlets → the outlet name (e.g., "TechCrunch", "The Verge")
+${fmtReddit(redditPosts)}
 
-After gathering the news, perform sentiment analysis across the AI community tone.
+══════════════════════════════════════════
+SECTION B — SUBSTACK NEWSLETTERS
+══════════════════════════════════════════
+Include 1–2 items from Substack newsletters if relevant. Use source_name "Substack".
 
-Return a SINGLE valid JSON object with NO markdown, no backticks, no explanation. Just raw JSON:
+${fmtFeedItems(substackItems)}
+
+══════════════════════════════════════════
+SECTION C — YOUTUBE (AI research channels)
+══════════════════════════════════════════
+Include 1 item from YouTube if it covers a significant AI topic. Use source_name "YouTube".
+
+${fmtFeedItems(youtubeItems)}
+
+══════════════════════════════════════════
+SECTION D — HACKER NEWS
+══════════════════════════════════════════
+Include 1 item from Hacker News if relevant. Use source_name "Hacker News".
+
+${fmtFeedItems(hnItems)}
+
+══════════════════════════════════════════
+SECTION E — X / TWITTER
+══════════════════════════════════════════
+${xItems.length > 0 ? 'Include 1 item from X if relevant. Use source_name "X".' : "(X/Twitter data unavailable — Nitter instances down. Skip this section.)"}
+
+${fmtFeedItems(xItems)}
+
+══════════════════════════════════════════
+SECTION F — YOUR GOOGLE SEARCH TASK
+══════════════════════════════════════════
+Use your Google Search tool to find additional AI stories not covered above (tech media, research blogs). Fill remaining slots up to 10 total items.
+
+══════════════════════════════════════════
+RULES (non-negotiable)
+══════════════════════════════════════════
+- Total newsItems: exactly 10
+- At least 2 must come from Reddit (Section A) — use exact URLs
+- Use at least 3 DIFFERENT source platforms across the 10 items
+- category MUST be exactly one of: "Breaking Models" | "The Lab" | "Regulation & Ethics" | "Vibe Shifts"
+- source_name: use "Reddit", "Substack", "YouTube", "Hacker News", "X", or the publication name
+
+After reviewing all sources, perform overall sentiment analysis and return:
 
 {
   "overallVibeScore": <integer 1-100, where 1=doomer panic, 50=neutral, 100=euphoric hype>,
-  "vibeLabel": <one evocative phrase like "Model Drop Euphoria" or "Regulation Anxiety" or "Quiet Optimism">,
-  "dailyBrief": <exactly 3 sentences summarizing the entire AI landscape today in plain English for a non-technical reader>,
+  "vibeLabel": <one evocative phrase like "Model Drop Euphoria" or "Quiet Optimism">,
+  "dailyBrief": <exactly 3 sentences for a non-technical reader>,
   "newsItems": [
     {
       "title": <headline, max 12 words>,
-      "summary": <2 sentence explanation of what happened>,
-      "why_it_matters": <1 sentence on the real-world impact>,
-      "category": <MUST be exactly one of: "Breaking Models", "The Lab", "Regulation & Ethics", "Vibe Shifts">,
-      "url": <the actual source URL from your search>,
-      "sentiment_score": <integer 1-100 for this specific story>,
-      "source_name": <platform or publication name as described above>
+      "summary": <2 sentences explaining what happened>,
+      "why_it_matters": <1 sentence on real-world impact>,
+      "category": <one of the 4 exact strings>,
+      "url": <source URL>,
+      "sentiment_score": <integer 1-100>,
+      "source_name": <platform or publication>
     }
   ]
 }
 
-IMPORTANT: category must be ONLY one of the 4 exact strings listed above — no other values are valid.`;
+Return ONLY raw JSON — no markdown, no backticks, no explanation.`;
 
   try {
     const result = await model.generateContent(prompt);
-    const response = result.response;
-    let text = response.text();
+    let text = result.response.text();
 
-    // Strip any accidental markdown code fences
-    text = text.replace(/```json\s*/gi, "").replace(/```\s*/g, "");
-    text = text.trim();
+    text = text.replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
 
     const parsed: GeminiResponse = JSON.parse(text);
 
@@ -81,7 +153,9 @@ IMPORTANT: category must be ONLY one of the 4 exact strings listed above — no 
     return parsed;
   } catch (error) {
     if (error instanceof SyntaxError) {
-      throw new Error("Failed to parse Gemini response as JSON: " + error.message);
+      throw new Error(
+        "Failed to parse Gemini response as JSON: " + error.message
+      );
     }
     throw new Error(
       "Gemini API call failed: " +

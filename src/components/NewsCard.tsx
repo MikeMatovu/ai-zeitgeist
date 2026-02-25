@@ -1,6 +1,6 @@
 "use client";
 
-import { NewsItem, NewsCategory } from "@/types";
+import { NewsItem } from "@/types";
 import { ExternalLink } from "lucide-react";
 
 const categoryColors: Record<string, string> = {
